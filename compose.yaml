@@ -1,0 +1,15 @@
+name: pocketfolio-184
+services:
+  workbench:
+    build: .
+    image: pocketfolio-inspection:184
+    init: true
+    network_mode: bridge
+    ports:
+      - "127.0.0.1:${POCKETFOLIO_PORT:-8257}:8080"
+    environment:
+      POCKETFOLIO_DATA: /data
+    volumes:
+      - survey-evidence:/data
+volumes:
+  survey-evidence:
