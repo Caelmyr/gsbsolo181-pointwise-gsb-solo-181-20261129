@@ -7,7 +7,8 @@ from uuid import uuid4
 
 from .archive import verify_exchange
 from .frame import unpack_frame
-from .store import RESULT_BLOB_LIMIT, hash_data, json_text, now_iso, pack_arrays, reference_hash, unpack_arrays
+from .gray_exchange import RETURN_OPERATION
+from .store import RESULT_BLOB_LIMIT, hash_data, json_text, now_iso, reference_hash
 from .values import InputError, text_value
 
 
@@ -61,6 +62,9 @@ def _replace_source(report, by_origin, reviewed):
 
 
 def _result_rows(store, workspace_id, imported, by_origin):
+    # First pass assigns fresh result ids so cross-result references (a grey
+    # return pointing at its handoff) can be rewritten instead of dangling.
+    restored_ids = {source_result: uuid4().hex for source_result in imported.results}
     rows = []
     origins = []
     for source_result, record in imported.results.items():
@@ -72,12 +76,27 @@ def _result_rows(store, workspace_id, imported, by_origin):
             result_capture_ids.append(data[0])
             references.append({"id": data[0], "frame_hash": row["frame_hash"], "measurement_hash": source["measurement_hash"]})
         stamp = now_iso()
-        saved = uuid4().hex
+        saved = restored_ids[source_result]
         raw_file = imported.members[f"result/{source_result}.npz"]
         archive_hash = store.blobs.put(raw_file, RESULT_BLOB_LIMIT)
-        fingerprint = reference_hash(record["operation"], references, record["params"], meta, archive_hash)
+        params = dict(record["params"])
+        if record["operation"] == RETURN_OPERATION:
+            handoff_source = params.get("handoff_result")
+            if handoff_source not in restored_ids:
+                raise InputError("A restored grey return is missing its original grey handoff.")
+            params["handoff_result"] = restored_ids[handoff_source]
+            # The externally returned grey PNG is a content-addressed input to
+            # the review, so its blob must travel with the restored survey.
+            returned_hash = params.get("returned_png_sha256")
+            if not isinstance(returned_hash, str) or len(returned_hash) != 64:
+                raise InputError("A restored grey return has no recorded return PNG hash.")
+            blob_name = f"blob/{returned_hash}"
+            if blob_name not in imported.members:
+                raise InputError("A restored grey return is missing its returned grey PNG member.")
+            store.blobs.put(imported.members[blob_name], RESULT_BLOB_LIMIT)
+        fingerprint = reference_hash(record["operation"], references, params, meta, archive_hash)
         row = (
-            saved, workspace_id, record["operation"], json_text(result_capture_ids), json_text(record["params"]),
+            saved, workspace_id, record["operation"], json_text(result_capture_ids), json_text(params),
             json_text(meta), archive_hash, stamp, json_text(references), fingerprint,
         )
         rows.append(row)

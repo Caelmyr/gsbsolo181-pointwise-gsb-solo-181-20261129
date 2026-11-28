@@ -19,6 +19,7 @@ from .values import InputError, mapping, record_id, sequence, text_value
 
 CAPTURE_FILE = re.compile(r"capture/[0-9a-f]{32}\.npz\Z")
 RESULT_FILE = re.compile(r"result/[0-9a-f]{32}\.(json|npz)\Z")
+BLOB_FILE = re.compile(r"blob/[0-9a-f]{64}\Z")
 SCHEMA = "pocketfolio-survey-exchange-v1"
 OUTPUT_MAX = 60 * 1024**2
 FILE_MAX = 44 * 1024**2
@@ -44,7 +45,8 @@ def metadata_blob(payload):
 def archive_name(filename):
     path = PurePosixPath(filename)
     return not path.is_absolute() and (
-        filename in CONTENT_TYPE or CAPTURE_FILE.fullmatch(filename) or RESULT_FILE.fullmatch(filename)
+        filename in CONTENT_TYPE or CAPTURE_FILE.fullmatch(filename)
+        or RESULT_FILE.fullmatch(filename) or BLOB_FILE.fullmatch(filename)
     )
 
 
@@ -103,6 +105,13 @@ def create_exchange(store, workspace, selected, include_frames):
             "id": result.id, "report": info_path, "observations": data_path,
             "fingerprint": result.fingerprint, "captures": result.captures,
         })
+        if result.operation == "gray-return":
+            # Keep the outside instrument's returned PNG so a restored survey
+            # can rerun the four-way review against the actual external file.
+            returned_hash = result.params.get("returned_png_sha256")
+            if not isinstance(returned_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", returned_hash):
+                raise InputError("The grey return finding is missing its returned PNG hash.")
+            files[f"blob/{returned_hash}"] = store.blobs.read(returned_hash, RESULT_BLOB_LIMIT)
     if include_frames:
         for capture_id, handle in captured.items():
             data = store.blobs.read(handle.frame_hash, FRAME_BLOB_LIMIT)
@@ -311,13 +320,25 @@ def verify_exchange(upload):
     text_value(survey.get("title"), "Archived survey title", 100)
     captures, expected = _capture_summary(manifest, members, key)
     results = {}
+    expected_blobs = set()
     for entry in sequence(manifest.get("results"), "Result claims", 1, 24):
         identity, report, used = _check_result_claim(mapping(entry, "Result manifest"), key, members, captures)
         if identity in results:
             raise InputError("The bundle lists a result more than once.")
         results[identity] = report
         expected |= used
-    if set(members) != expected | {name}:
+        if report.get("operation") == "gray-return":
+            returned_hash = mapping(report.get("params", {}), "Archived grey return parameters").get("returned_png_sha256")
+            if not isinstance(returned_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", returned_hash):
+                raise InputError("A grey return finding is missing its returned PNG hash.")
+            blob_name = f"blob/{returned_hash}"
+            if blob_name not in members or hash_data(members[blob_name]) != returned_hash:
+                raise InputError("The grey return PNG member is missing or fails its content hash.")
+            expected_blobs.add(blob_name)
+    present_blobs = {name for name in members if BLOB_FILE.fullmatch(name)}
+    if present_blobs != expected_blobs:
+        raise InputError("An archived grey return PNG has no matching result claim.")
+    if set(members) != expected | expected_blobs | {name}:
         raise InputError("An archived evidence file has no matching result or source claim.")
     return Bundle(survey, manifest, checks, captures, results, members)
 

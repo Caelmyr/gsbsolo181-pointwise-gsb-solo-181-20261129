@@ -12,8 +12,9 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from .archive import create_exchange, public_check, verify_exchange
 from .demo import TRAINING_LABEL, TRAINING_SOURCE, survey_frames
 from .export import capture_uploads, encoded_csv, fields_for, graphic, grid_csv
-from .frame import Scene, from_upload
+from .frame import MAX_UPLOAD, Scene, from_upload
 from .fieldreport import field_sheets
+from .gray_exchange import HANDOFF_NAME, HANDOFF_OPERATION, encode_gray_png, record_gray_return
 from .intake import commit_capture_batch, example_manifest, stage_capture_batch
 from .restore import create_restored_survey, receipt
 from .survey_index import GROUPS, REVIEW_OPTIONS, event_timeline, search_saved
@@ -22,7 +23,7 @@ from .colour import inspect_point
 from .render import LAYERS, PALETTES, inspection_view, png_bytes, result_image
 from .reviews import change_status, review_directory
 from .spot_sheet import contact_sheet, replay_spots
-from .store import BrokenEvidence, MissingRecord, StaleRecord, WorkspaceStore
+from .store import BrokenEvidence, MissingRecord, StaleRecord, WorkspaceStore, hash_data
 from .values import InputError, boolean, integer, mapping, sequence, text_value
 
 
@@ -108,7 +109,8 @@ def create_app(data_root=None):
 
     @app.get("/api/tools")
     def tools():
-        return jsonify(tools={key: tool.public() for key, tool in TOOLS.items()}, palettes=list(PALETTES))
+        visible = {key: tool.public() for key, tool in TOOLS.items() if not tool.hidden}
+        return jsonify(tools=visible, palettes=list(PALETTES))
 
     @app.get("/api/workspaces")
     def workspaces():
@@ -273,6 +275,28 @@ def create_app(data_root=None):
             raise InputError("Select a supported evidence layer.")
         plate = graphic(result, store.load_result_arrays(result), settings(), layer)
         return download(plate, "image/png", result.operation + "-plate.png")
+
+    @app.get("/api/results/<result_id>/gray-handoff.png")
+    def gray_handoff_png(result_id):
+        result = store.find_result(result_id)
+        if result.operation != HANDOFF_OPERATION:
+            raise MissingRecord("Select a saved legacy grey-image handoff.")
+        arrays = store.load_result_arrays(result)
+        data = encode_gray_png(arrays["main"])
+        recorded = result.report["delivery"]["sha256"]
+        if hash_data(data) != recorded:
+            raise BrokenEvidence("The regenerated grey handoff no longer matches its recorded PNG.")
+        return download(data, "image/png", HANDOFF_NAME)
+
+    @app.post("/api/results/<result_id>/gray-return")
+    def gray_return_upload(result_id):
+        handoff = store.find_result(result_id)
+        if handoff.operation != HANDOFF_OPERATION:
+            raise InputError("A grey return can only be checked against a saved grey-image handoff.")
+        stream = field("return", "the returned 8-bit grayscale PNG", required=True)
+        raw = stream.read(MAX_UPLOAD)
+        saved, report = record_gray_return(store, handoff, raw)
+        return jsonify(saved.public() | {"return_report": report}), 201
 
     @app.post("/api/workspaces/<workspace_id>/exchange")
     def exchange_create(workspace_id):

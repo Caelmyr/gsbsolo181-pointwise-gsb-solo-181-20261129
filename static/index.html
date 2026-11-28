@@ -92,6 +92,16 @@
             <a id="download-grid">Download grid</a>
             <label>Table<select id="table-choice"></select></label><a id="download-table">Download table</a>
           </div>
+          <section id="gray-handoff-panel" class="gray-exchange" hidden>
+            <h3>Legacy grey detector exchange</h3>
+            <p id="gray-rule-note"></p>
+            <a id="download-gray-handoff" class="gray-link">Download the single 8-bit grey PNG for the outside detector</a>
+            <form id="gray-return-form">
+              <label>Import the returned grey PNG<input name="return" type="file" accept=".png,image/png" required></label>
+              <button type="submit" class="primary">Check grey return</button>
+            </form>
+            <p id="gray-return-status" aria-live="polite"></p>
+          </section>
         </article>
       </section>
       <section id="exchange-panel" hidden>

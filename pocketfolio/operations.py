@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import colour, colour_change, cover, contours, inlets, lineaments, pocket_layout, liner_checks, mosaic, patch_grid, native_check, objects, optical_quality, quality, reflectance, registration, render, routes, scale, texture, transects
+from . import colour, colour_change, cover, contours, inlets, lineaments, pocket_layout, liner_checks, mosaic, patch_grid, native_check, gray_exchange, objects, optical_quality, quality, reflectance, registration, render, routes, scale, texture, transects
 from .store import hash_data, json_text
 from .values import InputError, mapping, record_id, sequence
 
@@ -21,6 +21,7 @@ class Operation:
     defaults: dict
     layer: str | None
     unit: str
+    hidden: bool = False
 
     def public(self):
         return {
@@ -133,6 +134,10 @@ TOOLS = OrderedDict([
                            {"delta_limit":.05}, "unusual", "Lab distance")),
     ("colour-variation", Operation("Local colour variability", "Photometry", 1, 1, "polygon", native_check.contextual_colour_spread,
                                   {"averaging":3.5,"limit":5}, "unusual", "Lab chroma")),
+    ("gray-handoff", Operation("Legacy grey-image handoff", "Legacy grey detector", 1, 1, "none", gray_exchange.gray_handoff,
+                               {}, "gaps", "8-bit grey code")),
+    ("gray-return", Operation("Legacy grey return review", "Legacy grey detector", 1, 1, "none", gray_exchange.gray_return_direct,
+                              {}, "conflicting", "8-bit grey code", hidden=True)),
 ])
 
 
@@ -194,6 +199,8 @@ def compare_planes(expected, current):
 
 def reproduce(store, result):
     store.verify_result_sources(result)
+    if result.operation == gray_exchange.RETURN_OPERATION:
+        return gray_exchange.reproduce_gray_return(store, result)
     expected = store.load_result_arrays(result)
     _, _, report, arrays = compute(store, result.workspace_id, result.operation, result.captures, result.params)
     normalized = {

@@ -556,8 +556,45 @@ async function showFinding(id) {
   element("status-history").replaceChildren(...data.review.history.map(row => make("p",row.status + " · " + row.reviewer + " · " + longDate(row.recorded_at) + (row.note ? " · " + row.note : ""))));
   metrics(element("saved-stats"), data.report.statistics);
   reportData(element("saved-data"), data.report);
+  updateGrayHandoffPanel(data);
   updateEvidenceLinks();
   paintFindings();
+}
+function updateGrayHandoffPanel(data) {
+  const panel = element("gray-handoff-panel");
+  const isHandoff = data.operation === "gray-handoff";
+  panel.hidden = !isHandoff;
+  element("gray-return-status").textContent = "";
+  if (!isHandoff) return;
+  const rule = data.report.rule || {};
+  const stats = data.report.statistics || {};
+  element("download-gray-handoff").href = resURL(data.id, "gray-handoff.png");
+  element("gray-rule-note").textContent =
+    "Agreed rule: " + (rule.gray_rule || "rounded luma") +
+    ". Code " + rule.sentinel_code + " means no evidence; one grey level is the approved approximation" +
+    (stats.sentinel_collision_pixels ? "; " + stats.sentinel_collision_pixels +
+      " pixel(s) had to move one level and are recorded as two-level evidence." : ".");
+}
+async function submitGrayReturn(form) {
+  const active = state.active;
+  if (!active || active.operation !== "gray-handoff") throw new Error("Open a saved grey handoff first.");
+  const file = form.elements.return.files[0];
+  if (!file) throw new Error("Choose the returned grayscale PNG.");
+  const body = new FormData();
+  body.append("return", file);
+  const response = await fetch(resURL(active.id, "gray-return"), {method:"POST", body});
+  if (!response.ok) throw new Error((await response.json()).error || "The grey return could not be checked.");
+  const data = await response.json();
+  const s = data.report.statistics;
+  element("gray-return-status").textContent =
+    "Exact " + s.exact_original_code_pixels + " · approximate " +
+    s.approximate_within_one_level_pixels + " · not returned " + s.readings_not_returned_pixels +
+    " · conflicts " + s.actual_conflicts_pixels + " · gaps kept " +
+    s.missing_evidence_preserved_pixels + " · introduced " + s.introduced_readings_pixels +
+    " (review saved as a new finding).";
+  await listFindings();
+  await showFinding(data.id);
+  showTab("results");
 }
 function updateEvidenceLinks() {
   const id = state.active?.id;
@@ -697,6 +734,7 @@ submit("spot-form",async () => {
   await listSpots();
 });
 submit("review-form",() => review("verified"));
+submit("gray-return-form",() => submitGrayReturn(element("gray-return-form")));
 submit("check-exchange",async () => {
   const form = element("check-exchange");
   const response = await fetchJSON("/api/exchange/verify",{method:"POST",body:new FormData(form)});
